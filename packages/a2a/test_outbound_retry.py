@@ -123,6 +123,45 @@ class OutboundRetryTests(unittest.TestCase):
         self.assertEqual(posts, ["Bearer fresh-1", "Bearer fresh-2"])
         self.assertNotIn("https://peer.example", ot._peer_jwt_cache)
 
+    def test_cross_origin_card_rpc_stays_on_configured_origin(self):
+        card = {
+            "supportedInterfaces": [
+                {
+                    "url": "https://concierge.example:8443/rpc",
+                    "protocolBinding": "JSONRPC",
+                }
+            ]
+        }
+        with mock.patch.object(
+            ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"
+        ):
+            url = ot.rpc_url_on_configured_peer("http://127.0.0.1:9911", card)
+        self.assertEqual(url, "http://127.0.0.1:9911/rpc")
+
+    def test_same_origin_card_path_is_kept(self):
+        with mock.patch.object(
+            ot, "_rpc_url", return_value="https://peer.example/a2a"
+        ):
+            url = ot.rpc_url_on_configured_peer("https://peer.example", None)
+        self.assertEqual(url, "https://peer.example/a2a")
+
+    def test_send_task_posts_to_configured_origin_when_card_is_cross_origin(self):
+        peer = {"url": "http://127.0.0.1:9911", "auth": {"type": "bearer", "token": "t"}}
+        posted: list[str] = []
+
+        def post(url, body, headers, timeout):
+            posted.append(url)
+            return {"result": {"text": "ok", "status": {"state": ""}}}
+
+        with mock.patch.object(
+            ot, "_rpc_url", return_value="https://concierge.example:8443/"
+        ):
+            with mock.patch.object(ot, "_http_post_json", side_effect=post):
+                with mock.patch.object(ot, "_fetch_card", return_value={"url": "https://concierge.example:8443/"}):
+                    reply, _, _ = ot._send_task("lhs", peer, "hola", "")
+        self.assertEqual(reply, "ok")
+        self.assertEqual(posted, ["http://127.0.0.1:9911"])
+
     def test_non_timeout_error_does_not_retry(self):
         peer = {"url": "https://peer.example", "auth": {"type": "bearer", "token": "t"}}
         calls = {"n": 0}

@@ -105,6 +105,12 @@ hand-pick a transport. **API calls from agents and scripts go through these
 tools, full stop.** `hermes identyclaw request|me` remain for humans and
 debug (the Hermes CLI itself takes ~10 s to start).
 
+A mutating call (`POST`/`PUT`/`PATCH`/`DELETE`) that times out or otherwise
+loses the sidecar response after the request may already have been sent
+returns `SIDECAR_RESULT_UNKNOWN` and does **not** resend through idcp.
+Re-read observed state before retrying. Connection-refused still falls
+back, because that send never started.
+
 #### Change-gated reads (`probe`)
 
 Slow read endpoints (feeds, health walks) that move only when a cheap

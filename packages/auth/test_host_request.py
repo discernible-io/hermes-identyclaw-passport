@@ -55,6 +55,41 @@ class HostRequestTest(unittest.TestCase):
             node_bridge.host_request("GET", "/v1/tip")
         idcp.assert_called_once()
 
+    def test_mutating_timeout_does_not_resend_via_idcp(self) -> None:
+        with mock.patch.object(node_bridge, "sidecar_health", return_value=True), mock.patch.object(
+            node_bridge, "sidecar_request", side_effect=TimeoutError("timed out")
+        ), mock.patch.object(node_bridge, "run_idcp", return_value=OK) as idcp:
+            out = node_bridge.host_request("POST", "/v1/work", body="{}", base="https://a")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(out.get("code"), "SIDECAR_RESULT_UNKNOWN")
+        idcp.assert_not_called()
+
+    def test_mutating_connection_refused_falls_back(self) -> None:
+        with mock.patch.object(node_bridge, "sidecar_health", return_value=True), mock.patch.object(
+            node_bridge, "sidecar_request", side_effect=ConnectionRefusedError()
+        ), mock.patch.object(node_bridge, "run_idcp", return_value=OK) as idcp:
+            out = node_bridge.host_request("PATCH", "/v1/work/x", body="{}", base="https://a")
+        self.assertEqual(out, OK)
+        idcp.assert_called_once()
+
+    def test_get_timeout_still_falls_back(self) -> None:
+        with mock.patch.object(node_bridge, "sidecar_health", return_value=True), mock.patch.object(
+            node_bridge, "sidecar_request", side_effect=TimeoutError("timed out")
+        ), mock.patch.object(node_bridge, "run_idcp", return_value=OK) as idcp:
+            out = node_bridge.host_request("GET", "/v1/tip")
+        self.assertEqual(out, OK)
+        idcp.assert_called_once()
+
+    def test_route_helper_mutating_timeout_does_not_resend(self) -> None:
+        with mock.patch.object(node_bridge, "sidecar_health", return_value=True), mock.patch.object(
+            node_bridge, "sidecar_request", side_effect=TimeoutError("timed out")
+        ), mock.patch.object(node_bridge, "run_idcp", return_value=OK) as idcp:
+            out = node_bridge.sidecar_route_or_idcp(
+                "POST", "/v1/ensure_session", {"force": True}, ["ensure_session", "--force"]
+            )
+        self.assertEqual(out.get("code"), "SIDECAR_RESULT_UNKNOWN")
+        idcp.assert_not_called()
+
     def test_api_errors_from_sidecar_are_returned_not_retried(self) -> None:
         err = {"ok": False, "error": "baseUrl not allowed", "code": "BASE_URL_NOT_ALLOWED"}
         with mock.patch.object(node_bridge, "sidecar_health", return_value=True), mock.patch.object(

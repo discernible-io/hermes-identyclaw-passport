@@ -783,6 +783,49 @@ def sidecar_request(
         return {"ok": False, "error": str(e), "status": e.code}
 
 
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _is_mutating_method(method: str) -> bool:
+    return str(method or "").upper() in _MUTATING_METHODS
+
+
+def _sidecar_send_never_started(exc: BaseException) -> bool:
+    """True when the localhost sidecar never accepted the request bytes."""
+    if isinstance(exc, ConnectionRefusedError):
+        return True
+    reason: Any = exc
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason if exc.reason is not None else exc
+    if isinstance(reason, ConnectionRefusedError):
+        return True
+    err_no = getattr(reason, "errno", None)
+    # ECONNRESET can happen after a send; only refused/missing sockets mean
+    # the request never started.
+    if err_no in {errno.ECONNREFUSED, errno.ENOENT}:
+        return True
+    msg = str(reason or exc).lower()
+    return "connection refused" in msg or "no such file" in msg
+
+
+def sidecar_result_unknown(
+    method: str,
+    path: str,
+    detail: str,
+) -> dict[str, Any]:
+    """Mutation may have committed; caller must re-read observed state."""
+    return {
+        "ok": False,
+        "code": "SIDECAR_RESULT_UNKNOWN",
+        "error": (
+            f"sidecar {str(method).upper()} {path} did not return a result "
+            f"({detail}); re-read observed state before retrying"
+        ),
+        "method": str(method).upper(),
+        "path": path,
+    }
+
+
 def host_request(
     method: str,
     path: str,
@@ -821,7 +864,9 @@ def host_request(
             result = sidecar_request(
                 "POST", "/v1/request", body=payload, timeout=http_timeout
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if _is_mutating_method(method) and not _sidecar_send_never_started(exc):
+                return sidecar_result_unknown(method, path, str(exc) or type(exc).__name__)
             result = None
         stale_sidecar = isinstance(result, dict) and result.get("error") == "not found"
         if isinstance(result, dict) and not stale_sidecar:
@@ -859,7 +904,9 @@ def sidecar_route_or_idcp(
     if healthy:
         try:
             result = sidecar_request(method, route, body=payload, timeout=timeout)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if _is_mutating_method(method) and not _sidecar_send_never_started(exc):
+                return sidecar_result_unknown(method, route, str(exc) or type(exc).__name__)
             result = None
         stale_sidecar = isinstance(result, dict) and result.get("error") == "not found"
         if isinstance(result, dict) and not stale_sidecar:

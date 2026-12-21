@@ -83,6 +83,8 @@ Rules: probe on polls and heartbeat reads, not on writes; expect
 **503 / `NEAR_RPC_UNAVAILABLE`** means wait and retry (chain RPC). **401**
 means the SDK re-logins. **403 `INVALID_TOKEN`** means the token/RODiT was
 rejected — never force a re-login or delete `jwt-*.txt` for 403 or 503.
+**`SIDECAR_RESULT_UNKNOWN`** means a mutating sidecar call lost its response
+after send; re-read the gate, do not assume the write failed or succeeded.
 
 The per-op CLI spellings below exist for humans and debugging only:
 
