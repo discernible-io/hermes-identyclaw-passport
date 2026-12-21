@@ -67,8 +67,8 @@ Configure Passport peers **without** a static bearer (mint via sidecar
 # config.yaml
 a2a_agents:
   peer_name:
-    url: https://peer.example:8443
-    capabilities: [concierge]
+    url: https://peer.example
+    capabilities: [a2a]
     # omit auth:
 
 # .env

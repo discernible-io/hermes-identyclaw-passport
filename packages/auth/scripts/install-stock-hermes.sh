@@ -279,8 +279,8 @@ plugins:
 
 a2a_agents:
   peer_name:
-    url: https://peer.example:8443
-    capabilities: [concierge]
+    url: https://peer.example
+    capabilities: [a2a]
     # omit auth: — static bearer skips Passport login_server
 
 Use identyclaw_a2a_call / identyclaw_a2a_discover (configured peer names only).

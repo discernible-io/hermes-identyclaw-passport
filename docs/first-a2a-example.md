@@ -15,8 +15,8 @@ reply returned **in-message** (no async poll path).
 
 ```yaml
 a2a_agents:
-  lemuel:
-    url: https://hermes.dihola.io:8443
+  peer:
+    url: https://peer.example
     timeout: 45
     capabilities: [a2a]
 ```
@@ -29,7 +29,7 @@ destination must be allowlisted (see `allowlist.md`) — the mint fails with
 ### 2. Mint the federated session (or let the tool do it)
 
 ```bash
-hermes identyclaw ensure_session --base https://hermes.dihola.io:8443
+hermes identyclaw ensure_session --base https://peer.example
 # → { "ok": true, "reused": false, "jwt_length": 2083, … }   (metadata only, never the JWT)
 ```
 
@@ -37,7 +37,7 @@ hermes identyclaw ensure_session --base https://hermes.dihola.io:8443
 
 ```http
 POST /a2a HTTP/1.1
-Host: hermes.dihola.io:8443
+Host: peer.example
 Authorization: Bearer <peer-JWT — minted per peer host, never a static API key>
 Idempotency-Key: <unique-key — also reused verbatim on the one safe retry>
 Content-Type: application/json

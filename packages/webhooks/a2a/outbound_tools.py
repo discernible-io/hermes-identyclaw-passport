@@ -7,7 +7,6 @@ import logging
 import socket
 import time
 import urllib.error
-import urllib.request
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
@@ -114,11 +113,10 @@ def _origin_tuple(url: str) -> Optional[tuple[str, str, Optional[int]]]:
 def rpc_url_on_configured_peer(base_url: str, card: Optional[dict]) -> str:
     """Keep outbound RPC on the configured peer origin.
 
-    Core ``_rpc_url`` prefers the Agent Card URL. A card that advertises a
-    public or concierge origin can be unreachable from this host (hairpin /
-    refused concierge). Same-origin card paths stay; a cross-origin card URL
-    is rewritten onto the configured peer origin, keeping the card path.
-    Health-checked endpoint selection is still a separate step.
+    Core ``_rpc_url`` prefers the Agent Card URL. Passport mint
+    (``login_server`` via rodit-auth-be) and the operator allowlist are bound
+    to ``a2a_agents.url``. Same-origin card paths stay; a cross-origin card
+    URL is rewritten onto that configured origin, keeping the card path.
     """
     configured = (base_url or "").rstrip("/")
     advertised = str(_rpc_url(base_url, card) or "").strip()
@@ -143,34 +141,9 @@ def rpc_url_on_configured_peer(base_url: str, card: Optional[dict]) -> str:
     return urlunparse(rewritten).rstrip("/")
 
 
-def origin_responds(origin: str, timeout: float = 1.5) -> bool:
-    """True when the origin accepts a TCP/HTTP response (including 401/404)."""
-    base = (origin or "").rstrip("/")
-    if not base:
-        return False
-    for path in ("/health", "/.well-known/agent-card.json", "/.well-known/agent.json"):
-        req = urllib.request.Request(base + path, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-                if 100 <= int(resp.status) < 600:
-                    return True
-        except urllib.error.HTTPError:
-            return True
-        except Exception:
-            continue
-    return False
-
-
 def select_rpc_url(base_url: str, card: Optional[dict]) -> str:
-    """Probe the configured peer first, then pin RPC to the responding origin."""
-    configured = (base_url or "").rstrip("/")
-    pinned = rpc_url_on_configured_peer(base_url, card)
-    if origin_responds(configured):
-        return pinned
-    advertised = str(_rpc_url(base_url, card) or "").strip()
-    if advertised and origin_responds(advertised):
-        return advertised.rstrip("/")
-    return pinned
+    """JSON-RPC stays on the configured peer that received the Passport mint."""
+    return rpc_url_on_configured_peer(base_url, card)
 
 
 def _auth_header_passport(peer: dict) -> dict:
@@ -345,8 +318,8 @@ def identyclaw_a2a_call(args: dict, **_: Any) -> str:
             f"Error: could not mint Passport JWT for '{agent}' before calling the peer — {e.detail}. "
             "The local auth sidecar (socket /health on IDENTYCLAW_AUTH_PORT) is separate from the "
             "webhook gateway. A dead /hooks listener is WEBHOOK_GATEWAY_DOWN and does not mean "
-            "this mint failed. Check `hermes identyclaw selftest`, then peer /api/login* "
-            "(co-located peers may need http://127.0.0.1:<A2A_PORT> because public :8443 hairpins fail)."
+            "this mint failed. Check `hermes identyclaw selftest`, then the configured peer "
+            "/api/login* (rodit-auth-be login_server uses a2a_agents.url)."
         )
     except urllib.error.HTTPError as e:
         base = (peer.get("url") or "").rstrip("/")
@@ -425,7 +398,7 @@ _TOOL_SPECS = (
         {
             "url": {
                 "type": "string",
-                "description": "Peer base URL (e.g. https://peer.example.com:8443).",
+                "description": "Peer base URL (e.g. https://peer.example).",
             }
         },
         ["url"],

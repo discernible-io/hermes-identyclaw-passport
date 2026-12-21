@@ -127,16 +127,16 @@ class OutboundRetryTests(unittest.TestCase):
         card = {
             "supportedInterfaces": [
                 {
-                    "url": "https://concierge.example:8443/rpc",
+                    "url": "https://advertised.example/rpc",
                     "protocolBinding": "JSONRPC",
                 }
             ]
         }
         with mock.patch.object(
-            ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"
+            ot, "_rpc_url", return_value="https://advertised.example/rpc"
         ):
-            url = ot.rpc_url_on_configured_peer("http://127.0.0.1:9911", card)
-        self.assertEqual(url, "http://127.0.0.1:9911/rpc")
+            url = ot.rpc_url_on_configured_peer("https://peer.example", card)
+        self.assertEqual(url, "https://peer.example/rpc")
 
     def test_same_origin_card_path_is_kept(self):
         with mock.patch.object(
@@ -146,7 +146,7 @@ class OutboundRetryTests(unittest.TestCase):
         self.assertEqual(url, "https://peer.example/a2a")
 
     def test_send_task_posts_to_configured_origin_when_card_is_cross_origin(self):
-        peer = {"url": "http://127.0.0.1:9911", "auth": {"type": "bearer", "token": "t"}}
+        peer = {"url": "https://peer.example", "auth": {"type": "bearer", "token": "t"}}
         posted: list[str] = []
 
         def post(url, body, headers, timeout):
@@ -154,28 +154,20 @@ class OutboundRetryTests(unittest.TestCase):
             return {"result": {"text": "ok", "status": {"state": ""}}}
 
         with mock.patch.object(
-            ot, "_rpc_url", return_value="https://concierge.example:8443/"
+            ot, "_rpc_url", return_value="https://advertised.example/"
         ):
             with mock.patch.object(ot, "_http_post_json", side_effect=post):
-                with mock.patch.object(ot, "_fetch_card", return_value={"url": "https://concierge.example:8443/"}):
-                    reply, _, _ = ot._send_task("lhs", peer, "hola", "")
+                with mock.patch.object(ot, "_fetch_card", return_value={"url": "https://advertised.example/"}):
+                    reply, _, _ = ot._send_task("peer", peer, "hola", "")
         self.assertEqual(reply, "ok")
-        self.assertEqual(posted, ["http://127.0.0.1:9911"])
+        self.assertEqual(posted, ["https://peer.example"])
 
-    def test_select_rpc_url_pins_configured_when_it_responds(self):
-        with mock.patch.object(ot, "origin_responds", side_effect=lambda origin, timeout=1.5: origin.startswith("http://127.0.0.1:9911")):
-            with mock.patch.object(ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"):
-                url = ot.select_rpc_url("http://127.0.0.1:9911", {"url": "https://concierge.example:8443/rpc"})
-        self.assertEqual(url, "http://127.0.0.1:9911/rpc")
-
-    def test_select_rpc_url_uses_card_origin_only_when_configured_is_down(self):
-        def responds(origin, timeout=1.5):
-            return "concierge.example" in origin
-
-        with mock.patch.object(ot, "origin_responds", side_effect=responds):
-            with mock.patch.object(ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"):
-                url = ot.select_rpc_url("http://127.0.0.1:9911", {"url": "https://concierge.example:8443/rpc"})
-        self.assertEqual(url, "https://concierge.example:8443/rpc")
+    def test_select_rpc_url_stays_on_configured_peer(self):
+        with mock.patch.object(ot, "_rpc_url", return_value="https://advertised.example/rpc"):
+            url = ot.select_rpc_url(
+                "https://peer.example", {"url": "https://advertised.example/rpc"}
+            )
+        self.assertEqual(url, "https://peer.example/rpc")
 
     def test_non_timeout_error_does_not_retry(self):
         peer = {"url": "https://peer.example", "auth": {"type": "bearer", "token": "t"}}

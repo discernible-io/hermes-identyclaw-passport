@@ -135,12 +135,10 @@ per peer host, retries once on timeout with the same `messageId`, and
 remints once on 401. Worked example with the live-fire capture:
 [`docs/first-a2a-example.md`](first-a2a-example.md).
 
-Co-located peers (same pod/host): public `:PORT` URLs often fail hairpin NAT
-from inside the container network — point `a2a_agents` at the local port
-(`http://127.0.0.1:<A2A_PORT>`), keep the public HTTPS URL on the Agent Card.
-**Also add that exact loopback URL to `IDENTYCLAW_ALLOWED_BASE_URLS`**
-(§4 / [`docs/allowlist.md`](allowlist.md)); minting is gated on the string in
-`a2a_agents`, not on the peer's public card URL.
+`a2a_agents.url` is the peer endpoint the operator vouches for. Passport mint
+(`login_server` via `@rodit/rodit-auth-be`) uses that exact URL, so it must
+appear in `IDENTYCLAW_ALLOWED_BASE_URLS` (§4 / [`docs/allowlist.md`](allowlist.md)).
+Outbound JSON-RPC stays on that configured origin.
 
 ## 7. First signed mutation (filesign)
 

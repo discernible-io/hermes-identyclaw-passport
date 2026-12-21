@@ -51,17 +51,10 @@ login signatures*.
 IDENTYCLAW_ALLOWED_BASE_URLS=https://api.identyclaw.com,https://atelier.dihola.io:8787,https://hermes.dihola.io:8443,https://cornelius.dihola.io:88,https://mateovidal.dihola.io:8443,https://identyclaw-concierge.identyclaw.com:7443,https://identyclaw-concierge.identyclaw.com:8443
 ```
 
-**Co-located `a2a_agents` URLs must be listed verbatim.** Hairpin avoidance
-points same-host peers at `http://127.0.0.1:<A2A_PORT>` (or
-`https://host.containers.internal:<ingress>`). Passport mint uses that exact
-string as `--base` / `apiEndpoint` — if it is missing from the allowlist,
-outbound looks like asymmetric failure (`baseUrl not allowed`, then refused
-or 401 to the peer) even though inbound A2A on the public card URL works.
-Append every loopback / internal URL you put under `a2a_agents`, for example:
-
-```bash
-IDENTYCLAW_ALLOWED_BASE_URLS=…,http://127.0.0.1:9900,http://127.0.0.1:9920,https://host.containers.internal:10443,https://host.containers.internal:8443
-```
+**Every `a2a_agents.url` must be listed verbatim.** Passport mint uses that
+exact string as `--base` / `apiEndpoint`. If it is missing from the
+allowlist, outbound fails with `BASE_URL_NOT_ALLOWED` before any traffic.
+The Agent Card URL is not the mint target.
 
 On a fleet host with containerized islands, the var must land on **all three
 surfaces** (verified 2026-12-10 on dedalo43):
