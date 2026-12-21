@@ -137,6 +137,36 @@ describe("apiRequest on RoditClient", () => {
     assert.equal(paths.loadJwt(GATE), "fresh.jwt");
   });
 
+  it("re-logs once on 403 INVALID_TOKEN and retries", async () => {
+    const logins = [];
+    client.refreshToken = async ({ baseUrl, preferLogin }) => {
+      logins.push({ baseUrl, preferLogin });
+      await client._saveToken(baseUrl, "fresh.jwt");
+      return "fresh.jwt";
+    };
+    globalThis.fetch = async (_url, opts) =>
+      opts.headers.Authorization !== "Bearer fresh.jwt"
+        ? jsonResponse(403, { error: { code: "INVALID_TOKEN", message: "signature verification failed" } })
+        : jsonResponse(200, { sha: "abc" });
+    const out = await session.apiRequest({ path: "/v1/tip", baseUrl: GATE });
+    assert.equal(out.status, 200);
+    assert.deepEqual(logins, [{ baseUrl: GATE, preferLogin: true }]);
+  });
+
+  it("does not remint on 403 NOT_OWNER", async () => {
+    let refreshes = 0;
+    client.refreshToken = async () => {
+      refreshes += 1;
+      return "fresh.jwt";
+    };
+    globalThis.fetch = async () =>
+      jsonResponse(403, { error: { code: "NOT_OWNER" } });
+    const out = await session.apiRequest({ path: "/v1/work/x", method: "PATCH", baseUrl: GATE });
+    assert.equal(out.status, 403);
+    assert.equal(out.body.error.code, "NOT_OWNER");
+    assert.equal(refreshes, 0);
+  });
+
   it("rejects non-allowlisted bases before any network call", async () => {
     globalThis.fetch = async () => {
       throw new Error("network must not be used");

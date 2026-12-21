@@ -143,6 +143,36 @@ def rpc_url_on_configured_peer(base_url: str, card: Optional[dict]) -> str:
     return urlunparse(rewritten).rstrip("/")
 
 
+def origin_responds(origin: str, timeout: float = 1.5) -> bool:
+    """True when the origin accepts a TCP/HTTP response (including 401/404)."""
+    base = (origin or "").rstrip("/")
+    if not base:
+        return False
+    for path in ("/health", "/.well-known/agent-card.json", "/.well-known/agent.json"):
+        req = urllib.request.Request(base + path, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+                if 100 <= int(resp.status) < 600:
+                    return True
+        except urllib.error.HTTPError:
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def select_rpc_url(base_url: str, card: Optional[dict]) -> str:
+    """Probe the configured peer first, then pin RPC to the responding origin."""
+    configured = (base_url or "").rstrip("/")
+    pinned = rpc_url_on_configured_peer(base_url, card)
+    if origin_responds(configured):
+        return pinned
+    advertised = str(_rpc_url(base_url, card) or "").strip()
+    if advertised and origin_responds(advertised):
+        return advertised.rstrip("/")
+    return pinned
+
+
 def _auth_header_passport(peer: dict) -> dict:
     """Static bearer from config, else login_server to the configured peer URL.
 
@@ -221,7 +251,7 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
         rpc_body["params"]["tenant"] = tenant
     security.audit("outbound", agent_label, rpc_body["id"], safe_message)
     protocol.persist_message(ctx, "user", safe_message, rpc_body["id"])
-    rpc_url = rpc_url_on_configured_peer(base_url, card)
+    rpc_url = select_rpc_url(base_url, card)
 
     def _post(hdrs: dict) -> dict:
         return _http_post_json(rpc_url, rpc_body, hdrs, timeout)

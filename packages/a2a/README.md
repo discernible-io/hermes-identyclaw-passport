@@ -36,7 +36,7 @@ a2a_agents:
 
 Tier checks run in JSON-RPC dispatch (`allows_method`). A stranger JWT cannot reach cancel, push-config, or subscribe even if the agent prompt is ignored.
 
-**Co-located peers (same pod / host):** public `:8443` URLs often fail hairpin NAT from inside the container network. Point `a2a_agents` at `http://127.0.0.1:<A2A_PORT>` for those peers; keep the public HTTPS URL on the Agent Card for remote callers. List that exact loopback URL in `IDENTYCLAW_ALLOWED_BASE_URLS` as well — mint uses the `a2a_agents` string, not the card URL (see [`docs/allowlist.md`](../../docs/allowlist.md)). Outbound `identyclaw_a2a_call` also keeps JSON-RPC on that configured origin: same-origin card paths are used, and a cross-origin card URL is rewritten onto the configured peer. Health-checked endpoint selection is still open.
+**Co-located peers (same pod / host):** public `:8443` URLs often fail hairpin NAT from inside the container network. Point `a2a_agents` at `http://127.0.0.1:<A2A_PORT>` for those peers; keep the public HTTPS URL on the Agent Card for remote callers. List that exact loopback URL in `IDENTYCLAW_ALLOWED_BASE_URLS` as well — mint uses the `a2a_agents` string, not the card URL (see [`docs/allowlist.md`](../../docs/allowlist.md)). Outbound `identyclaw_a2a_call` probes the configured peer first and pins JSON-RPC to the responding origin. Same-origin card paths are kept; a cross-origin card URL is used only when the configured peer does not respond.
 
 ## Requires
 

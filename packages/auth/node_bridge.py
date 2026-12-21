@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import http.client
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -185,6 +187,15 @@ def sidecar_base() -> str:
     return f"http://{auth_host()}:{auth_port()}"
 
 
+def sidecar_socket_path() -> Path:
+    override = (os.getenv("IDENTYCLAW_AUTH_SOCKET") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    port = auth_port()
+    name = "identyclaw-auth.sock" if port == 9910 else f"identyclaw-auth-{port}.sock"
+    return hermes_home() / "runtime" / name
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse redirects so a bearer token cannot be forwarded off-box."""
 
@@ -200,6 +211,45 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _sidecar_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect)
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, unix_path: str, timeout: float = 60.0):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = unix_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.unix_path)
+        self.sock = sock
+
+
+def unix_open(path: Path, timeout: float = 1.5) -> bool:
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(str(path))
+        sock.close()
+        return True
+    except OSError:
+        return False
+
+
+def _sidecar_urlopen(req: urllib.request.Request, timeout: float):
+    sock_path = sidecar_socket_path()
+    if sock_path.exists() and unix_open(sock_path, timeout=min(timeout, 1.5)):
+        parsed = urlparse(req.full_url)
+        conn = _UnixHTTPConnection(str(sock_path), timeout=timeout)
+        headers = {k: v for k, v in req.header_items()}
+        conn.request(req.get_method(), parsed.path or "/", body=req.data, headers=headers)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(
+                req.full_url, resp.status, resp.reason, resp.headers, resp
+            )
+        return resp
+    return _sidecar_opener().open(req, timeout=timeout)
 
 
 def sidecar_autostart_enabled() -> bool:
@@ -704,7 +754,7 @@ def fetch_health(timeout: float = 2.0) -> Optional[dict[str, Any]]:
             headers=_sidecar_headers(auth=False),
             method="GET",
         )
-        with _sidecar_opener().open(req, timeout=timeout) as resp:  # noqa: S310 — localhost
+        with _sidecar_urlopen(req, timeout=timeout) as resp:  # noqa: S310 — localhost
             data = json.loads(resp.read().decode("utf-8"))
             return data if isinstance(data, dict) else None
     except Exception:
@@ -739,7 +789,9 @@ def interpret_sidecar_liveness(
 
 
 def sidecar_health(timeout: float = 2.0) -> bool:
-    listening = tcp_open(auth_host(), auth_port(), timeout=min(timeout, 1.5))
+    listening = unix_open(sidecar_socket_path(), timeout=min(timeout, 1.5)) or tcp_open(
+        auth_host(), auth_port(), timeout=min(timeout, 1.5)
+    )
     body = fetch_health(timeout) if listening else None
     return bool(
         interpret_sidecar_liveness(
@@ -770,7 +822,7 @@ def sidecar_request(
         method=method.upper(),
     )
     try:
-        with _sidecar_opener().open(req, timeout=timeout) as resp:  # noqa: S310 — localhost
+        with _sidecar_urlopen(req, timeout=timeout) as resp:  # noqa: S310 — localhost
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:

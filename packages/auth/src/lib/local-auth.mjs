@@ -123,7 +123,12 @@ export function assertLocalhostHost(req, { port } = {}) {
   }
   const expectedPort = port != null ? String(port) : null;
   const allowed = expectedPort
-    ? new Set([`127.0.0.1:${expectedPort}`, `localhost:${expectedPort}`])
+    ? new Set([
+        `127.0.0.1:${expectedPort}`,
+        `localhost:${expectedPort}`,
+        "127.0.0.1",
+        "localhost",
+      ])
     : new Set(["127.0.0.1", "localhost"]);
   if (!allowed.has(hostHeader)) {
     const err = new Error(`refusing Host ${hostHeader}`);

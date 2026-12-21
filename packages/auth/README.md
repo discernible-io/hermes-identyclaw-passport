@@ -136,11 +136,17 @@ also available on the tool.
   delete `jwt-*.txt`.
 - **401** means the session is dead or rotated. `RoditClient` re-reads the
   token store, then re-logs into that gate and retries once.
-- **403 `INVALID_TOKEN`** means the JWT or RODiT was rejected. Do not treat
-  it as a session rotation. Do NOT force `ensure_session --force` or delete
-  `jwt-*.txt` for a 403.
+- **403 `INVALID_TOKEN`** means the cached JWT failed signature validation.
+  The client remints once for that code only, then retries. Other 403s
+  (`NOT_OWNER`, `INVALID_SIGNATURE`, `CAS_*`) are permission failures — do
+  not remint, force `ensure_session --force`, or delete `jwt-*.txt`.
 
-Deleting a live session over a 403 or 503 is the classic self-inflicted outage.
+Deleting a live session over a permission 403 or 503 is the classic self-inflicted outage.
+
+The sidecar listens on a Unix socket (`$HERMES_HOME/runtime/identyclaw-auth.sock`)
+and loopback TCP. Mutating routes require the bearer **and** a local caller
+check (`SO_PEERCRED` / `/proc`): same UID plus Hermes/identyclaw/idcp, a
+descendant of the sidecar starter, or `IDENTYCLAW_SIDECAR_PEER_PIDS`.
 
 Sidecar health is a socket check of `GET /health` (service `hermes-identyclaw-auth`). A pidfile is not liveness. Plugin and sidecar must agree on API `v1` (`POST /v1/login_server`); a skew returns `SIDECAR_VERSION_MISMATCH` instead of a 401 cascade. The pin is `sidecar-compat.lock.json`.
 

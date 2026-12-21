@@ -7,6 +7,7 @@ Canonical copy for the monorepo. Catalog installs sparse-checkout a single
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -71,6 +72,15 @@ def sidecar_base() -> str:
     port = _env_config("IDENTYCLAW_AUTH_PORT") or "9910"
     port = port.strip() or "9910"
     return f"http://{host}:{port}"
+
+
+def sidecar_socket_path() -> Path:
+    override = (_env_config("IDENTYCLAW_AUTH_SOCKET") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    port = (_env_config("IDENTYCLAW_AUTH_PORT") or "9910").strip() or "9910"
+    name = "identyclaw-auth.sock" if port == "9910" else f"identyclaw-auth-{port}.sock"
+    return _hermes_home() / "runtime" / name
 
 
 def _hermes_home() -> Path:
@@ -141,6 +151,45 @@ def _opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect)
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, unix_path: str, timeout: float = 60.0):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = unix_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.unix_path)
+        self.sock = sock
+
+
+def _unix_ready(path: Path, timeout: float = 1.5) -> bool:
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(str(path))
+        sock.close()
+        return True
+    except OSError:
+        return False
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    sock_path = sidecar_socket_path()
+    if sock_path.exists() and _unix_ready(sock_path, timeout=min(float(timeout), 1.5)):
+        parsed = urlparse(req.full_url)
+        conn = _UnixHTTPConnection(str(sock_path), timeout=timeout)
+        headers = {k: v for k, v in req.header_items()}
+        conn.request(req.get_method(), parsed.path or "/", body=req.data, headers=headers)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(
+                req.full_url, resp.status, resp.reason, resp.headers, resp
+            )
+        return resp
+    return _opener().open(req, timeout=timeout)
+
+
 def _post(path: str, body: dict, timeout: float = 60.0) -> dict:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
@@ -150,7 +199,7 @@ def _post(path: str, body: dict, timeout: float = 60.0) -> dict:
         method="POST",
     )
     try:
-        with _opener().open(req, timeout=timeout) as resp:  # noqa: S310 — localhost sidecar
+        with _open(req, timeout=timeout) as resp:  # noqa: S310 — localhost sidecar
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -168,7 +217,7 @@ def _get(path: str, timeout: float = 10.0, *, auth: bool = False) -> dict:
         headers=_headers(auth=auth),
         method="GET",
     )
-    with _opener().open(req, timeout=timeout) as resp:  # noqa: S310
+    with _open(req, timeout=timeout) as resp:  # noqa: S310
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -311,7 +360,7 @@ def proxy_login(body: dict) -> tuple[int, dict]:
         method="POST",
     )
     try:
-        with _opener().open(req, timeout=120.0) as resp:  # noqa: S310
+        with _open(req, timeout=120.0) as resp:  # noqa: S310
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:

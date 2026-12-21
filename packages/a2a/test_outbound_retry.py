@@ -162,6 +162,21 @@ class OutboundRetryTests(unittest.TestCase):
         self.assertEqual(reply, "ok")
         self.assertEqual(posted, ["http://127.0.0.1:9911"])
 
+    def test_select_rpc_url_pins_configured_when_it_responds(self):
+        with mock.patch.object(ot, "origin_responds", side_effect=lambda origin, timeout=1.5: origin.startswith("http://127.0.0.1:9911")):
+            with mock.patch.object(ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"):
+                url = ot.select_rpc_url("http://127.0.0.1:9911", {"url": "https://concierge.example:8443/rpc"})
+        self.assertEqual(url, "http://127.0.0.1:9911/rpc")
+
+    def test_select_rpc_url_uses_card_origin_only_when_configured_is_down(self):
+        def responds(origin, timeout=1.5):
+            return "concierge.example" in origin
+
+        with mock.patch.object(ot, "origin_responds", side_effect=responds):
+            with mock.patch.object(ot, "_rpc_url", return_value="https://concierge.example:8443/rpc"):
+                url = ot.select_rpc_url("http://127.0.0.1:9911", {"url": "https://concierge.example:8443/rpc"})
+        self.assertEqual(url, "https://concierge.example:8443/rpc")
+
     def test_non_timeout_error_does_not_retry(self):
         peer = {"url": "https://peer.example", "auth": {"type": "bearer", "token": "t"}}
         calls = {"n": 0}

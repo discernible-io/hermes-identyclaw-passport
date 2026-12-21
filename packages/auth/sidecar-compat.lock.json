@@ -2,6 +2,6 @@
   "api": "v1",
   "service": "hermes-identyclaw-auth",
   "login_server": "/v1/login_server",
-  "auth_plugin": "0.4.24",
+  "auth_plugin": "0.4.25",
   "note": "Plugin and sidecar must agree on this API. A mismatch is SIDECAR_VERSION_MISMATCH, not HTTP 401."
 }

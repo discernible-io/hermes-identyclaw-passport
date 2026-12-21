@@ -26,7 +26,9 @@
  *   POST /v1/witness_hash    { path?, hash?, mode?, addressee, claimStatement?, baseUrl? }
  *   POST /v1/verify_file     { path?, hash?, package|sig, apiPublicKey?, expectedAddressee? }
  */
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import {
   getServerClient,
   getClientClient,
@@ -57,6 +59,12 @@ import {
   loadOrCreateSidecarToken,
 } from "./lib/local-auth.mjs";
 import { healthPayload, versionMismatchBody } from "./lib/sidecar-api.mjs";
+import {
+  assertLocalCaller,
+  peerCheckEnabled,
+  sidecarSocketPath,
+} from "./lib/peer-cred.mjs";
+import { appDir } from "./lib/paths.mjs";
 import {
   ProbeCache,
   normalizeProbe,
@@ -128,6 +136,8 @@ export function createAuthServer({
   host = DEFAULT_HOST,
   port = DEFAULT_PORT,
   token = null,
+  peerCheck = false,
+  allowPids = null,
 } = {}) {
   ensureRoditCredentialEnv();
   applyLoginMode(process.env.SECURITY_OPTIONS_LOGIN_MODE || "promiscuous");
@@ -154,6 +164,9 @@ export function createAuthServer({
 
       assertLocalhostHost(req, { port: listenPort() });
       assertSidecarAuthorized(req, sidecarToken);
+      if (peerCheckEnabled(peerCheck)) {
+        assertLocalCaller(req, allowPids ? { allowPids } : {});
+      }
       assertJsonContentType(req);
 
       if (method === "GET" && path === "/v1/sessions") {
@@ -507,8 +520,12 @@ export function createAuthServer({
     host,
     port,
     token: sidecarToken,
+    peerCheck: peerCheckEnabled(peerCheck),
     listen({ retries = 5, delayMs = 200 } = {}) {
       return listenHttpServer(server, { host, port, retries, delayMs });
+    },
+    listenUnix({ socketPath, retries = 5, delayMs = 200 } = {}) {
+      return listenUnixServer(server, { socketPath, retries, delayMs });
     },
     close() {
       return new Promise((resolve, reject) => {
@@ -565,6 +582,51 @@ export function listenHttpServer(server, { host, port, retries = 5, delayMs = 20
   })();
 }
 
+export function listenUnixServer(server, { socketPath, retries = 5, delayMs = 200 } = {}) {
+  const target = socketPath || sidecarSocketPath({ home: appDir(), port: DEFAULT_PORT });
+  const once = () =>
+    new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off("listening", onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        try {
+          fs.chmodSync(target, 0o600);
+        } catch {
+          /* best-effort */
+        }
+        resolve({ socketPath: target });
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      try {
+        fs.unlinkSync(target);
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+      }
+      server.listen(target);
+    });
+
+  const attempts = Math.max(1, Number(retries) || 1);
+  const pause = Math.max(0, Number(delayMs) || 0);
+  return (async () => {
+    let last;
+    for (let i = 1; i <= attempts; i++) {
+      try {
+        return await once();
+      } catch (err) {
+        last = err;
+        if (err?.code !== "EADDRINUSE" || i === attempts) break;
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+    }
+    throw last;
+  })();
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const host = DEFAULT_HOST;
   let port = DEFAULT_PORT;
@@ -575,16 +637,23 @@ export async function main(argv = process.argv.slice(2)) {
       i++;
     }
   }
-  const svc = createAuthServer({ host, port });
-  const addr = await svc.listen();
+  const socketPath = sidecarSocketPath({ home: appDir(), port });
+  const unixSvc = createAuthServer({ host, port, peerCheck: true });
+  const tcpSvc = createAuthServer({ host, port, peerCheck: true });
+  const unixAddr = await unixSvc.listenUnix({ socketPath });
+  const addr = await tcpSvc.listen();
   console.error(
     JSON.stringify({
       ok: true,
       listening: `http://${addr.host}:${addr.port}`,
+      socket: unixAddr.socketPath,
       note: "localhost-only IdentyClaw auth sidecar",
     })
   );
-  return svc;
+  return { unixSvc, tcpSvc, close: async () => {
+    await unixSvc.close();
+    await tcpSvc.close();
+  } };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
