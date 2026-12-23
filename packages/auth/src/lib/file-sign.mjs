@@ -12,7 +12,7 @@ import {
   loadSessionsMeta,
 } from "./paths.mjs";
 import { assertAllowedApiBaseUrl } from "./local-auth.mjs";
-import { ensureSession, isInvalidatedSessionError } from "./session.mjs";
+import { ensureSession, isInvalidatedSessionError, remintSession } from "./session.mjs";
 
 const require = createRequire(import.meta.url);
 const signPkg = require("@rodit/sign-file");
@@ -119,7 +119,8 @@ export async function fetchTimestamp({
     if (!isInvalidatedSessionError(err)) {
       throw err;
     }
-    await ensureSession({ baseUrl, force: true, credentialsPath });
+    // Purge the stale cache, cold-remint, retry once on the fresh token.
+    await remintSession({ baseUrl });
     const fresh = await ensureJwtAndRoditId({ baseUrl, credentialsPath });
     watermark = await fetchWatermark(fresh.jwt);
   }
@@ -161,32 +162,47 @@ export async function signFile({
   claimType = null,
   claimStatement = null,
 } = {}) {
-  const { jwt, roditId } = await ensureJwtAndRoditId({
-    baseUrl,
-    credentialsPath,
-  });
-  const creds = loadNearCredentials(credentialsPath);
-  let claimObj = claim;
-  if (!claimObj && claimType) {
-    claimObj = { type: String(claimType).trim().toLowerCase() };
-    if (claimStatement) claimObj.statement = String(claimStatement);
+  const attempt = async () => {
+    const { jwt, roditId } = await ensureJwtAndRoditId({
+      baseUrl,
+      credentialsPath,
+    });
+    const creds = loadNearCredentials(credentialsPath);
+    let claimObj = claim;
+    if (!claimObj && claimType) {
+      claimObj = { type: String(claimType).trim().toLowerCase() };
+      if (claimStatement) claimObj.statement = String(claimStatement);
+    }
+    return signPkg.signFile({
+      path: filePath,
+      hash: userHash,
+      mode,
+      addressee,
+      nearPrivateKey: creds.nearPrivateKey,
+      roditId,
+      jwt,
+      baseUrl,
+      filename,
+      mediaType,
+      soleControl,
+      allowLegacy,
+      useSignHash: !!useSignHash,
+      claim: claimObj,
+    });
+  };
+  try {
+    return await attempt();
+  } catch (err) {
+    // The watermark fetch inside sign-file runs against a cached host JWT
+    // that can die server-side at any time (session_not_found /
+    // INVALIDATED_TOKEN after a gate rotation). Purge the stale cache,
+    // cold-remint, retry exactly once — same invocation.
+    if (!isInvalidatedSessionError(err)) {
+      throw err;
+    }
+    await remintSession({ baseUrl });
+    return attempt();
   }
-  return signPkg.signFile({
-    path: filePath,
-    hash: userHash,
-    mode,
-    addressee,
-    nearPrivateKey: creds.nearPrivateKey,
-    roditId,
-    jwt,
-    baseUrl,
-    filename,
-    mediaType,
-    soleControl,
-    allowLegacy,
-    useSignHash: !!useSignHash,
-    claim: claimObj,
-  });
 }
 
 /**

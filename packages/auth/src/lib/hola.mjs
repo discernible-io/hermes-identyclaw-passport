@@ -7,7 +7,7 @@ import {
   loadSessionsMeta,
 } from "./paths.mjs";
 import { assertAllowedApiBaseUrl } from "./local-auth.mjs";
-import { ensureSession, isInvalidatedSessionError } from "./session.mjs";
+import { ensureSession, isInvalidatedSessionError, remintSession } from "./session.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -51,11 +51,12 @@ export async function createHolaLine({
     result = await mint(jwt);
   } catch (err) {
     // A cached host JWT dies server-side when any second login rotates the
-    // RODiT session (sidecar restart, parallel mint). Re-login once.
+    // RODiT session (sidecar restart, parallel mint). Purge the stale cache,
+    // cold-remint, retry once on the fresh token.
     if (!isInvalidatedSessionError(err)) {
       throw err;
     }
-    await ensureSession({ baseUrl, force: true, credentialsPath });
+    await remintSession({ baseUrl });
     jwt = loadJwt(baseUrl);
     result = await mint(jwt);
   }

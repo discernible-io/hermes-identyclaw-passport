@@ -74,7 +74,11 @@ export async function ensureSession({
     }
   }
 
-  const jwt = loadJwt(baseUrl) || login.jwt_token;
+  // Prefer the fresh login result: after login_server the disk cache may still
+  // hold the pre-mint token (SDK store write missed / second process rotated
+  // the session in between). Re-saving that stale token makes `--force` look
+  // healthy while the session stays dead server-side (session_not_found).
+  const jwt = login.jwt_token || loadJwt(baseUrl);
   const jwt_path = saveJwt(jwt, baseUrl, {
     tokenId,
     accountid: creds.accountid,
@@ -89,6 +93,26 @@ export async function ensureSession({
     accountid: creds.accountid,
     jwt_path,
   };
+}
+
+/**
+ * Purge a server-side-dead cached session, then cold-remint.
+ *
+ * A cached host JWT dies when the gate rotates/invalidates its RODiT session
+ * (expiry, sidecar restart, parallel mint — 401 session_not_found /
+ * INVALIDATED_TOKEN). Reminting alone is not enough: ensureSession may re-save
+ * the stale disk token. Purging first (jwt-<host>.txt + sessions.json entry)
+ * guarantees the fresh login_server token is what gets persisted. Callers
+ * retry the failed request exactly once on the reminted token.
+ */
+export async function remintSession({ baseUrl = defaultBaseUrl() } = {}) {
+  baseUrl = assertAllowedApiBaseUrl(baseUrl);
+  try {
+    clearJwt(baseUrl);
+  } catch {
+    /* best-effort: read-only mounts still remint in memory */
+  }
+  return ensureSession({ baseUrl, force: true });
 }
 
 export async function apiRequest({

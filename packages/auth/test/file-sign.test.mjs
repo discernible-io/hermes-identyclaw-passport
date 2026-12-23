@@ -217,3 +217,166 @@ describe("apiChallenge offline verify", () => {
     assert.equal(report.challengePath, "apiChallenge");
   });
 });
+
+describe("sign_file / fetch_timestamp invalidated-session recovery", () => {
+  const HOME = "https://home.example.test";
+  const GATE = "https://gate.example.test";
+  const envKeys = [
+    "IDENTYCLAW_SECRETS_DIR",
+    "IDENTYCLAW_BASE_URL",
+    "IDENTYCLAW_ALLOWED_BASE_URLS",
+    "IDENTYCLAW_ACCOUNT_ID",
+    "IDENTYCLAW_NEAR_PRIVATE_KEY",
+    "NEAR_CREDENTIALS_FILE_PATH",
+  ];
+  const savedEnv = {};
+  let tmp;
+  let paths;
+  let session;
+  let rodit;
+  let filesign;
+  let client;
+  let logins;
+  let prevFetch;
+  let origSignFile;
+  let origFetchHolanonce;
+  const requireLocal = createRequire(import.meta.url);
+  const signPkg = requireLocal("@rodit/sign-file");
+
+  function jsonResponse(status, body) {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  function stale401() {
+    return new Error("GET /api/holanonce16ts -> HTTP 401 session_not_found");
+  }
+
+  before(async () => {
+    for (const k of envKeys) savedEnv[k] = process.env[k];
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "idc-sf-"));
+    process.env.IDENTYCLAW_SECRETS_DIR = tmp;
+    process.env.IDENTYCLAW_BASE_URL = HOME;
+    process.env.IDENTYCLAW_ALLOWED_BASE_URLS = GATE;
+    // Env-based fake credentials — loadNearCredentials() accepts these.
+    process.env.IDENTYCLAW_ACCOUNT_ID = "acct.test";
+    process.env.IDENTYCLAW_NEAR_PRIVATE_KEY = "ed25519:test";
+    delete process.env.NEAR_CREDENTIALS_FILE_PATH;
+    paths = await import("../src/lib/paths.mjs");
+    session = await import("../src/lib/session.mjs");
+    rodit = await import("../src/lib/rodit.mjs");
+    filesign = await import("../src/lib/file-sign.mjs");
+  });
+
+  after(() => {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    const { RoditClient } = requireLocal("@rodit/rodit-auth-be");
+    client = new RoditClient({ testMode: true });
+    client.initialized = true;
+    client.roditMetadata = {};
+    client.apiendpoint = HOME;
+    rodit.setClientClientForTests(client);
+    logins = [];
+    client.login_server = async ({ apiEndpoint }) => {
+      logins.push(apiEndpoint);
+      await client._saveToken(apiEndpoint, "fresh.jwt");
+      return { jwt_token: "fresh.jwt" };
+    };
+    client.getConfigOwnRodit = async () => ({ own_rodit: { token_id: "tok" } });
+    prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url) =>
+      String(url).endsWith("/api/me/identity")
+        ? jsonResponse(200, { tokenId: "tok" })
+        : jsonResponse(401, { error: { code: "UNEXPECTED_CALL", url: String(url) } });
+    origSignFile = signPkg.signFile;
+    origFetchHolanonce = signPkg.fetchHolanonce;
+  });
+
+  afterEach(() => {
+    signPkg.signFile = origSignFile;
+    signPkg.fetchHolanonce = origFetchHolanonce;
+    globalThis.fetch = prevFetch;
+    rodit.resetRoditClientsForTests();
+    paths.clearJwt(GATE);
+  });
+
+  it("sign_file purges + remints + retries once on session_not_found", async () => {
+    paths.saveJwt("stale.jwt", GATE, { tokenId: "tok" });
+    let calls = 0;
+    const seenJwts = [];
+    signPkg.signFile = async (opts) => {
+      calls += 1;
+      seenJwts.push(opts.jwt);
+      if (calls === 1) throw stale401();
+      return { ok: true, package: { envelope: {} } };
+    };
+    const out = await filesign.signFile({
+      hash: "a".repeat(64),
+      addressee: "atelier:tip",
+      baseUrl: GATE,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(calls, 2);
+    assert.deepEqual(seenJwts, ["stale.jwt", "fresh.jwt"]);
+    assert.deepEqual(logins, [GATE]);
+    assert.equal(paths.loadJwt(GATE), "fresh.jwt");
+  });
+
+  it("sign_file does not purge or retry on non-auth errors", async () => {
+    paths.saveJwt("stale.jwt", GATE, { tokenId: "tok" });
+    let calls = 0;
+    signPkg.signFile = async () => {
+      calls += 1;
+      throw new Error("HTTP 500 boom");
+    };
+    await assert.rejects(
+      filesign.signFile({
+        hash: "a".repeat(64),
+        addressee: "atelier:tip",
+        baseUrl: GATE,
+      }),
+      /HTTP 500/
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(logins, []);
+    assert.equal(paths.loadJwt(GATE), "stale.jwt");
+  });
+
+  it("ensure_session --force persists the fresh login token over a stale disk cache", async () => {
+    paths.saveJwt("stale.jwt", GATE, { tokenId: "tok" });
+    const meta = await session.ensureSession({ baseUrl: GATE, force: true });
+    assert.equal(meta.ok, true);
+    assert.equal(meta.reused, false);
+    assert.deepEqual(logins, [GATE]);
+    assert.equal(paths.loadJwt(GATE), "fresh.jwt");
+  });
+
+  it("fetch_timestamp purges + remints + retries once on invalidated session", async () => {
+    paths.saveJwt("stale.jwt", GATE, { tokenId: "tok" });
+    let calls = 0;
+    const seenJwts = [];
+    signPkg.fetchHolanonce = async (opts) => {
+      calls += 1;
+      seenJwts.push(opts.jwt);
+      if (calls === 1) throw stale401();
+      return { noncetsHex: "D".repeat(32), blockHash: "Tip" };
+    };
+    const out = await filesign.fetchTimestamp({ baseUrl: GATE });
+    assert.equal(out.ok, true);
+    assert.equal(out.source, "holanonce16ts");
+    assert.equal(out.roditId, "tok");
+    assert.equal(calls, 2);
+    assert.deepEqual(seenJwts, ["stale.jwt", "fresh.jwt"]);
+    assert.deepEqual(logins, [GATE]);
+    assert.equal(paths.loadJwt(GATE), "fresh.jwt");
+  });
+});
